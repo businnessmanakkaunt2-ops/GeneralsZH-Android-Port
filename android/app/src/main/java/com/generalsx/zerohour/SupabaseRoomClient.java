@@ -61,6 +61,9 @@ public class SupabaseRoomClient {
     private Listener listener;
     private boolean lobbyJoined = false;
     private volatile boolean closedByUser = false;
+    private String lobbyJoinRef = null;
+    private String roomJoinRef = null;
+    private int lastTrackedCount = 0;
     private String roomId = null;
     private boolean isHost = false;
     private String myName = "Android";
@@ -141,16 +144,18 @@ public class SupabaseRoomClient {
             JSONObject cfg = new JSONObject()
                 .put("presence", new JSONObject().put("key", clientId).put("enabled", true))
                 .put("broadcast", new JSONObject().put("self", false).put("ack", false));
-            sendRaw("realtime:generals:lobby", "phx_join", new JSONObject().put("config", cfg));
+            lobbyJoinRef = sendRaw("realtime:generals:lobby", "phx_join", new JSONObject().put("config", cfg));
             lobbyJoined = true;
         } catch (Exception e) { Log.e(TAG, "joinLobby", e); }
     }
 
     public void createRoom(String roomName, String hostName) {
+        if (roomId != null) leaveRoom();
         this.myName = hostName;
         this.roomId = "rm_" + UUID.randomUUID().toString().substring(0, 8);
         this.isHost = true;
         this.myJoinedAt = System.currentTimeMillis();
+        this.lastTrackedCount = 1;
         try {
             myLobbyMeta = new JSONObject()
                 .put("kind", "room")
@@ -166,10 +171,13 @@ public class SupabaseRoomClient {
     }
 
     public void joinRoom(String targetRoomId, String playerName) {
+        if (targetRoomId == null || targetRoomId.isEmpty() || targetRoomId.equals(roomId)) return;
+        if (roomId != null) leaveRoom();
         this.myName = playerName;
         this.roomId = targetRoomId;
         this.isHost = false;
         this.myJoinedAt = System.currentTimeMillis();
+        this.lastTrackedCount = 0;
         joinRoomChannel(targetRoomId);
     }
 
@@ -186,6 +194,8 @@ public class SupabaseRoomClient {
         roomId = null;
         isHost = false;
         myLobbyMeta = null;
+        roomJoinRef = null;
+        lastTrackedCount = 0;
         try {
             Iterator<String> it = roomState.keys();
             List<String> keys = new ArrayList<>();
@@ -202,7 +212,7 @@ public class SupabaseRoomClient {
             JSONObject cfg = new JSONObject()
                 .put("presence", new JSONObject().put("key", clientId).put("enabled", true))
                 .put("broadcast", new JSONObject().put("self", false).put("ack", false));
-            sendRaw("realtime:generals:room:" + rid, "phx_join", new JSONObject().put("config", cfg));
+            roomJoinRef = sendRaw("realtime:generals:room:" + rid, "phx_join", new JSONObject().put("config", cfg));
         } catch (Exception e) { Log.e(TAG, "joinRoomChannel", e); }
     }
 
@@ -252,17 +262,22 @@ public class SupabaseRoomClient {
         } catch (Exception ignored) {}
     }
 
-    private void sendRaw(String topic, String event, JSONObject payload) {
+    private String sendRaw(String topic, String event, JSONObject payload) {
         WebSocket w = this.ws;
-        if (w == null) return;
+        if (w == null) return null;
         try {
+            String ref = String.valueOf(refSeq.getAndIncrement());
             JSONObject msg = new JSONObject()
                 .put("topic", topic)
                 .put("event", event)
                 .put("payload", payload)
-                .put("ref", String.valueOf(refSeq.getAndIncrement()));
+                .put("ref", ref);
             w.send(msg.toString());
-        } catch (Exception e) { Log.w(TAG, "sendRaw err", e); }
+            return ref;
+        } catch (Exception e) {
+            Log.w(TAG, "sendRaw err", e);
+            return null;
+        }
     }
 
     private final JSONObject lobbyState = new JSONObject();
@@ -273,12 +288,15 @@ public class SupabaseRoomClient {
             JSONObject msg = new JSONObject(raw);
             String topic = msg.optString("topic");
             String event = msg.optString("event");
+            String ref = msg.optString("ref");
             JSONObject payload = msg.optJSONObject("payload");
             if (payload == null) return;
 
             if ("realtime:generals:lobby".equals(topic)) {
                 if ("phx_reply".equals(event)) {
-                    if ("ok".equals(payload.optString("status")) && isHost && myLobbyMeta != null) {
+                    if ("ok".equals(payload.optString("status"))
+                            && !ref.isEmpty() && ref.equals(lobbyJoinRef)
+                            && isHost && myLobbyMeta != null) {
                         trackLobbyMeta();
                     }
                 } else if ("presence_state".equals(event)) {
@@ -290,11 +308,9 @@ public class SupabaseRoomClient {
                 }
             } else if (roomId != null && ("realtime:generals:room:" + roomId).equals(topic)) {
                 if ("phx_reply".equals(event)) {
-                    if ("ok".equals(payload.optString("status"))) {
-                        JSONObject resp = payload.optJSONObject("response");
-                        if (resp != null && resp.has("postgres_changes")) {
-                            trackRoomSelf(roomId);
-                        }
+                    if ("ok".equals(payload.optString("status"))
+                            && !ref.isEmpty() && ref.equals(roomJoinRef)) {
+                        trackRoomSelf(roomId);
                     }
                 } else if ("presence_state".equals(event)) {
                     replaceKeys(roomState, payload);
@@ -402,9 +418,10 @@ public class SupabaseRoomClient {
             if (clientId.equals(p.id)) self = p;
         }
         synchronized (lastPeers) { lastPeers.clear(); lastPeers.addAll(peers); }
-        if (isHost && myLobbyMeta != null) {
+        if (isHost && myLobbyMeta != null && peers.size() >= 1 && peers.size() != lastTrackedCount) {
             try {
-                myLobbyMeta.put("playerCount", Math.max(1, peers.size()));
+                lastTrackedCount = peers.size();
+                myLobbyMeta.put("playerCount", peers.size());
                 trackLobbyMeta();
             } catch (Exception ignored) {}
         }
