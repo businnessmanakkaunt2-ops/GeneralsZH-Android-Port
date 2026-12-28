@@ -34,6 +34,73 @@
 #include "Common/GameEngine.h"
 //#include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/udp.h"
+
+// GeneralsZH Virtual-LAN UDP Bridge Hook (GZRG / GZPK framing over 127.0.0.1:bridge_port)
+#include <unordered_map>
+#include <mutex>
+#include <cstdio>
+#include <cstring>
+#if defined(__ANDROID__)
+#include <SDL3/SDL.h>
+#endif
+
+namespace {
+struct BridgeSockInfo {
+	UnsignedInt virtIP;
+	UnsignedShort logicalPort;
+	UnsignedShort bridgePort;
+};
+static std::mutex g_bridgeMutex;
+static std::unordered_map<Int, BridgeSockInfo> g_bridgeSockets;
+
+static bool readBridgeCfg(UnsignedInt &outIP, UnsignedShort &outPort)
+{
+	char cfgPath[1024];
+#if defined(__ANDROID__)
+	const char *base = SDL_GetAndroidInternalStoragePath();
+	if (!base) return false;
+	std::snprintf(cfgPath, sizeof(cfgPath), "%s/generals_bridge.cfg", base);
+#else
+	std::snprintf(cfgPath, sizeof(cfgPath), "generals_bridge.cfg");
+#endif
+	FILE *f = std::fopen(cfgPath, "r");
+	if (!f) return false;
+	char line[256];
+	bool hasIP = false;
+	unsigned short port = 18086;
+	while (std::fgets(line, sizeof(line), f))
+	{
+		if (std::strncmp(line, "virtual_ip=", 11) == 0)
+		{
+			unsigned a=0, b=0, c=0, d=0;
+			if (std::sscanf(line + 11, "%u.%u.%u.%u", &a, &b, &c, &d) == 4)
+			{
+				outIP = ((a & 0xFFu) << 24) | ((b & 0xFFu) << 16) | ((c & 0xFFu) << 8) | (d & 0xFFu);
+				hasIP = true;
+			}
+		}
+		else if (std::strncmp(line, "bridge_port=", 12) == 0)
+		{
+			unsigned p = 0;
+			if (std::sscanf(line + 12, "%u", &p) == 1 && p > 0 && p < 65536)
+				port = (UnsignedShort)p;
+		}
+	}
+	std::fclose(f);
+	outPort = port;
+	return hasIP;
+}
+
+static bool getBridgeInfo(Int sockFd, BridgeSockInfo &out)
+{
+	std::lock_guard<std::mutex> lk(g_bridgeMutex);
+	auto it = g_bridgeSockets.find(sockFd);
+	if (it == g_bridgeSockets.end()) return false;
+	out = it->second;
+	return true;
+}
+} // namespace
+
 #if defined(__ANDROID__)
 #include <SDL3/SDL_system.h>
 #include <jni.h>
@@ -129,7 +196,13 @@ UDP::UDP()
 UDP::~UDP()
 {
 	if (fd)
+	{
+		{
+			std::lock_guard<std::mutex> lk(g_bridgeMutex);
+			g_bridgeSockets.erase(fd);
+		}
 		closesocket(fd);
+	}
 #ifndef _WIN32
 	SetBroadcastReceive(FALSE);
 #endif
@@ -156,6 +229,55 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
 {
   int retval;
   int status;
+  const UnsignedInt origIP = IP;
+  const UnsignedShort origPort = Port;
+
+  // GeneralsZH Virtual-LAN bridge redirect
+  {
+    UnsignedInt bIP = 0;
+    UnsignedShort bPort = 18086;
+    if (readBridgeCfg(bIP, bPort) && (origIP == bIP || (origIP == 0 && origPort != 0)))
+    {
+      fd = socket(AF_INET, SOCK_DGRAM, DEFAULT_PROTOCOL);
+      #ifdef _WIN32
+      if (fd == SOCKET_ERROR) fd = -1;
+      #endif
+      if (fd == -1) return UNKNOWN;
+      struct sockaddr_in lb;
+      std::memset(&lb, 0, sizeof(lb));
+      lb.sin_family = AF_INET;
+      lb.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      lb.sin_port = 0;
+      if (bind(fd, (struct sockaddr *)&lb, sizeof(lb)) == -1)
+      {
+        status = GetStatus();
+        closesocket(fd);
+        fd = 0;
+        return status;
+      }
+      socklen_t nlen = sizeof(lb);
+      getsockname(fd, (struct sockaddr *)&lb, &nlen);
+      myIP = bIP;
+      myPort = origPort ? origPort : ntohs(lb.sin_port);
+      SetBlocking(FALSE);
+      {
+        std::lock_guard<std::mutex> lk(g_bridgeMutex);
+        g_bridgeSockets[fd] = BridgeSockInfo{ bIP, myPort, bPort };
+      }
+      unsigned char reg[10];
+      reg[0]='G'; reg[1]='Z'; reg[2]='R'; reg[3]='G';
+      reg[4]=(unsigned char)((bIP>>24)&0xFF); reg[5]=(unsigned char)((bIP>>16)&0xFF);
+      reg[6]=(unsigned char)((bIP>>8)&0xFF);  reg[7]=(unsigned char)(bIP&0xFF);
+      reg[8]=(unsigned char)((myPort>>8)&0xFF); reg[9]=(unsigned char)(myPort&0xFF);
+      struct sockaddr_in br;
+      std::memset(&br, 0, sizeof(br));
+      br.sin_family = AF_INET;
+      br.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      br.sin_port = htons(bPort);
+      sendto(fd, (const char *)reg, 10, 0, (struct sockaddr *)&br, sizeof(br));
+      return OK;
+    }
+  }
 
   IP=htonl(IP);
   Port=htons(Port);
@@ -249,6 +371,27 @@ Int UDP::Write(const unsigned char *msg,UnsignedInt len,UnsignedInt IP,UnsignedS
   to.sin_family=AF_INET;
 
   ClearStatus();
+  {
+    BridgeSockInfo bi;
+    if (getBridgeInfo(fd, bi) && len <= 1900)
+    {
+      unsigned char pkt[2048];
+      pkt[0]='G'; pkt[1]='Z'; pkt[2]='P'; pkt[3]='K';
+      pkt[4]=(unsigned char)((bi.logicalPort>>8)&0xFF); pkt[5]=(unsigned char)(bi.logicalPort&0xFF);
+      pkt[6]=(unsigned char)((IP>>24)&0xFF); pkt[7]=(unsigned char)((IP>>16)&0xFF);
+      pkt[8]=(unsigned char)((IP>>8)&0xFF);  pkt[9]=(unsigned char)(IP&0xFF);
+      pkt[10]=(unsigned char)((port>>8)&0xFF); pkt[11]=(unsigned char)(port&0xFF);
+      std::memcpy(pkt + 12, msg, len);
+      struct sockaddr_in br;
+      std::memset(&br, 0, sizeof(br));
+      br.sin_family = AF_INET;
+      br.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      br.sin_port = htons(bi.bridgePort);
+      retval = sendto(fd, (const char *)pkt, len + 12, 0, (struct sockaddr *)&br, sizeof(br));
+      if (retval >= 12) return (Int)len;
+      return retval;
+    }
+  }
   retval=sendto(fd,(const char *)msg,len,0,(struct sockaddr *)&to,sizeof(to));
   #ifdef _WIN32
   if (retval==SOCKET_ERROR)
@@ -270,6 +413,42 @@ Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
   Int retval;
   // GeneralsX @bugfix BenderAI 13/02/2026 Use socklen_t for POSIX socket functions (fighter19 pattern)
   socklen_t alen=sizeof(sockaddr_in);
+  {
+    BridgeSockInfo bi;
+    if (getBridgeInfo(fd, bi))
+    {
+      unsigned char pkt[2048];
+      struct sockaddr_in lbFrom;
+      socklen_t ll = sizeof(lbFrom);
+      Int r = recvfrom(fd, (char *)pkt, sizeof(pkt), 0, (struct sockaddr *)&lbFrom, &ll);
+      if (r < 0)
+      {
+        #ifdef _WIN32
+        if (WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+        #else
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        #endif
+        return -1;
+      }
+      if (r >= 12 && pkt[0]=='G' && pkt[1]=='Z' && pkt[2]=='P' && pkt[3]=='K')
+      {
+        UnsignedInt srcIP = ((UnsignedInt)pkt[4]<<24)|((UnsignedInt)pkt[5]<<16)|((UnsignedInt)pkt[6]<<8)|(UnsignedInt)pkt[7];
+        UnsignedShort srcPort = (UnsignedShort)(((UnsignedInt)pkt[8]<<8)|(UnsignedInt)pkt[9]);
+        UnsignedInt payLen = (UnsignedInt)(r - 12);
+        UnsignedInt copyLen = payLen < len ? payLen : len;
+        std::memcpy(msg, pkt + 12, copyLen);
+        if (from != nullptr)
+        {
+          std::memset(from, 0, sizeof(sockaddr_in));
+          from->sin_family = AF_INET;
+          from->sin_addr.s_addr = htonl(srcIP);
+          from->sin_port = htons(srcPort);
+        }
+        return (Int)copyLen;
+      }
+      return 0;
+    }
+  }
 
   if (from!=nullptr)
   {
