@@ -60,6 +60,7 @@ public class SupabaseRoomClient {
     private WebSocket ws;
     private Listener listener;
     private boolean lobbyJoined = false;
+    private volatile boolean closedByUser = false;
     private String roomId = null;
     private boolean isHost = false;
     private String myName = "Android";
@@ -81,12 +82,14 @@ public class SupabaseRoomClient {
 
     public synchronized void connect() {
         if (ws != null) return;
+        closedByUser = false;
         notifyStatus("connecting");
         Request req = new Request.Builder().url(SUPABASE_WS).build();
         ws = http.newWebSocket(req, new WebSocketListener() {
             @Override public void onOpen(WebSocket webSocket, Response response) {
                 Log.i(TAG, "WebSocket connected");
                 notifyStatus("online");
+                mainHandler.removeCallbacks(heartbeat);
                 mainHandler.postDelayed(heartbeat, 25000);
                 joinLobby();
                 if (roomId != null) joinRoomChannel(roomId);
@@ -100,19 +103,30 @@ public class SupabaseRoomClient {
                 Log.w(TAG, "WebSocket failure", t);
                 ws = null;
                 mainHandler.removeCallbacks(heartbeat);
-                notifyStatus("error");
+                if (!closedByUser) {
+                    notifyStatus("reconnecting");
+                    mainHandler.postDelayed(() -> connect(), 3000);
+                } else {
+                    notifyStatus("error");
+                }
             }
 
             @Override public void onClosed(WebSocket webSocket, int code, String reason) {
                 ws = null;
                 mainHandler.removeCallbacks(heartbeat);
-                notifyStatus("offline");
+                if (!closedByUser) {
+                    notifyStatus("reconnecting");
+                    mainHandler.postDelayed(() -> connect(), 3000);
+                } else {
+                    notifyStatus("offline");
+                }
             }
         });
     }
 
     public synchronized void disconnect() {
-        mainHandler.removeCallbacks(heartbeat);
+        closedByUser = true;
+        mainHandler.removeCallbacksAndMessages(null);
         roomId = null;
         lobbyJoined = false;
         if (ws != null) {
@@ -125,7 +139,7 @@ public class SupabaseRoomClient {
         if (ws == null) return;
         try {
             JSONObject cfg = new JSONObject()
-                .put("presence", new JSONObject().put("key", clientId))
+                .put("presence", new JSONObject().put("key", clientId).put("enabled", true))
                 .put("broadcast", new JSONObject().put("self", false).put("ack", false));
             sendRaw("realtime:generals:lobby", "phx_join", new JSONObject().put("config", cfg));
             lobbyJoined = true;
@@ -172,15 +186,29 @@ public class SupabaseRoomClient {
         roomId = null;
         isHost = false;
         myLobbyMeta = null;
+        try {
+            Iterator<String> it = roomState.keys();
+            List<String> keys = new ArrayList<>();
+            while (it.hasNext()) keys.add(it.next());
+            for (String k : keys) roomState.remove(k);
+        } catch (Exception ignored) {}
+        synchronized (lastPeers) { lastPeers.clear(); }
+        if (listener != null) mainHandler.post(() -> listener.onRoomPeers(new ArrayList<>(), null));
     }
 
     private void joinRoomChannel(String rid) {
         if (ws == null) return;
         try {
             JSONObject cfg = new JSONObject()
-                .put("presence", new JSONObject().put("key", clientId))
+                .put("presence", new JSONObject().put("key", clientId).put("enabled", true))
                 .put("broadcast", new JSONObject().put("self", false).put("ack", false));
             sendRaw("realtime:generals:room:" + rid, "phx_join", new JSONObject().put("config", cfg));
+        } catch (Exception e) { Log.e(TAG, "joinRoomChannel", e); }
+    }
+
+    private void trackRoomSelf(String rid) {
+        if (ws == null || !rid.equals(roomId)) return;
+        try {
             JSONObject me = new JSONObject()
                 .put("id", clientId)
                 .put("name", myName)
@@ -189,7 +217,7 @@ public class SupabaseRoomClient {
                 .put("joinedAt", myJoinedAt);
             sendRaw("realtime:generals:room:" + rid, "presence",
                 new JSONObject().put("type", "presence").put("event", "track").put("payload", me));
-        } catch (Exception e) { Log.e(TAG, "joinRoomChannel", e); }
+        } catch (Exception e) { Log.e(TAG, "trackRoomSelf", e); }
     }
 
     private void trackLobbyMeta() {
@@ -249,7 +277,11 @@ public class SupabaseRoomClient {
             if (payload == null) return;
 
             if ("realtime:generals:lobby".equals(topic)) {
-                if ("presence_state".equals(event)) {
+                if ("phx_reply".equals(event)) {
+                    if ("ok".equals(payload.optString("status")) && isHost && myLobbyMeta != null) {
+                        trackLobbyMeta();
+                    }
+                } else if ("presence_state".equals(event)) {
                     replaceKeys(lobbyState, payload);
                     emitLobby();
                 } else if ("presence_diff".equals(event)) {
@@ -257,7 +289,14 @@ public class SupabaseRoomClient {
                     emitLobby();
                 }
             } else if (roomId != null && ("realtime:generals:room:" + roomId).equals(topic)) {
-                if ("presence_state".equals(event)) {
+                if ("phx_reply".equals(event)) {
+                    if ("ok".equals(payload.optString("status"))) {
+                        JSONObject resp = payload.optJSONObject("response");
+                        if (resp != null && resp.has("postgres_changes")) {
+                            trackRoomSelf(roomId);
+                        }
+                    }
+                } else if ("presence_state".equals(event)) {
                     replaceKeys(roomState, payload);
                     emitRoomPeers();
                 } else if ("presence_diff".equals(event)) {
