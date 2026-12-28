@@ -2758,6 +2758,9 @@ public class SetupActivity extends Activity {
         UiKit.button(content, UiKit.BTN_TONAL, R.drawable.ic_gzh_account,
             getString(R.string.setup_button_online_account), () ->
                 startActivity(new Intent(this, GeneralsOnlineActivity.class)));
+        UiKit.button(content, UiKit.BTN_PRIMARY, R.drawable.ic_gzh_globe,
+            "Supabase Rooms & Voice (PC + Android)", () ->
+                startActivity(new Intent(this, SupabaseMultiplayerActivity.class)));
     }
 
     private void refreshGeneralsOnlineStatus() {
