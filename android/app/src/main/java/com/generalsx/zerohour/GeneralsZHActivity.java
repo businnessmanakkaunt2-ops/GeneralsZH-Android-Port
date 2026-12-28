@@ -428,6 +428,7 @@ public class GeneralsZHActivity extends SDLActivity {
         }
 
         super.onCreate(savedInstanceState);
+        addVoiceMicOverlay();
     }
 
     // GeneralsX @bugfix Android port 02/08/2026 A tester reported the camera
@@ -636,5 +637,33 @@ public class GeneralsZHActivity extends SDLActivity {
         } catch (java.io.IOException e) {
             android.util.Log.w("GeneralsZHActivity", "could not write the Zero Hour art marker", e);
         }
+    }
+
+    private void addVoiceMicOverlay() {
+        if (!BridgeVoiceService.isRunning() || mLayout == null) return;
+        runOnUiThread(() -> {
+            android.widget.Button pill = new android.widget.Button(this);
+            pill.setText(BridgeVoiceService.muted ? "MIC OFF" : "MIC ON");
+            pill.setTextSize(11);
+            pill.setAlpha(0.75f);
+            pill.setBackgroundColor(BridgeVoiceService.muted ? 0xAA991B1B : 0xAA166534);
+            pill.setTextColor(0xFFFFFFFF);
+            int w = Math.round(76 * getResources().getDisplayMetrics().density);
+            int h = Math.round(38 * getResources().getDisplayMetrics().density);
+            android.widget.RelativeLayout.LayoutParams lp = new android.widget.RelativeLayout.LayoutParams(w, h);
+            lp.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+            lp.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+            lp.topMargin = Math.round(12 * getResources().getDisplayMetrics().density);
+            lp.rightMargin = Math.round(12 * getResources().getDisplayMetrics().density);
+            pill.setOnClickListener(v -> {
+                if (BridgeVoiceService.instance != null) {
+                    boolean next = !BridgeVoiceService.muted;
+                    BridgeVoiceService.instance.setMuted(next);
+                    pill.setText(next ? "MIC OFF" : "MIC ON");
+                    pill.setBackgroundColor(next ? 0xAA991B1B : 0xAA166534);
+                }
+            });
+            mLayout.addView(pill, lp);
+        });
     }
 }
