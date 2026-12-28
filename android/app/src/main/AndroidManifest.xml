@@ -79,6 +79,16 @@
          with READ_EXTERNAL_STORAGE granted, File.listFiles() cannot see the game's .big files in
          shared storage. The flag only has an effect on Android 10; Android 11+ ignores it and
          uses MANAGE_EXTERNAL_STORAGE ("All files access") as before. -->
+        <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+        <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+        <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+        <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+        <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -194,6 +204,17 @@
              FileProvider fixes both: any app that handles files (including
              "Save to...") becomes a valid target, and only a small content://
              Uri crosses the Binder, not the log text itself. -->
+        <activity
+            android:name=".SupabaseMultiplayerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.GeneralsZHSettings"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <service
+            android:name=".BridgeVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
