@@ -31,6 +31,7 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
     private TextView urlPreview;
     private ProgressBar progressBar;
     private TextView primaryBtn;
+    private boolean autoStarted = false;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         ThemeHelper.apply(this);
@@ -57,6 +58,16 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
             startActivity(new Intent(this, SupabaseMultiplayerActivity.class));
             finish();
             return;
+        }
+        refreshUrlPreview();
+        AssetDownloadService.State cur = AssetDownloadService.currentState;
+        if (!autoStarted && !cur.running && !cur.completed
+                && !"Paused".equals(cur.phase)
+                && (cur.error == null || cur.error.isEmpty())) {
+            autoStarted = true;
+            String tok = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE)
+                .getString(AssetDownloadService.PREF_BEARER_TOKEN, "");
+            AssetDownloadService.startDownload(this, AssetDownloadService.effectiveManifestUrl(this), tok);
         }
         onStateChanged(AssetDownloadService.currentState);
     }
@@ -100,7 +111,7 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
         card.addView(statusBadge);
 
         chunkText = new TextView(this);
-        chunkText.setText("Tap Download below once your server URL is set.");
+        chunkText.setText("Preparing automatic download (1.46 GB)...");
         chunkText.setTextSize(13);
         chunkText.setPadding(0, dp(6), 0, dp(8));
         chunkText.setTextColor(UiKit.color(this, R.color.gzh_on_surface_variant));
@@ -139,18 +150,10 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
                     AssetDownloadService.pauseDownload(this);
                     return;
                 }
-                SharedPreferences prefs = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE);
-                String url = prefs.getString(AssetDownloadService.PREF_MANIFEST_URL, "");
-                String tok = prefs.getString(AssetDownloadService.PREF_BEARER_TOKEN, "");
-                if (url == null || url.trim().isEmpty()) {
-                    showUrlDialog(true);
-                    return;
-                }
-                AssetDownloadService.startDownload(this, url, tok);
+                String tok = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE)
+                    .getString(AssetDownloadService.PREF_BEARER_TOKEN, "");
+                AssetDownloadService.startDownload(this, AssetDownloadService.effectiveManifestUrl(this), tok);
             });
-
-        UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_globe,
-            "Change Server URL / Use Local PC IP", () -> showUrlDialog(false));
 
         UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_folder,
             "Import Existing Folder", () -> {
@@ -180,48 +183,51 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
     }
 
     private void refreshUrlPreview() {
-        String url = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE)
+        String custom = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE)
             .getString(AssetDownloadService.PREF_MANIFEST_URL, "");
-        urlPreview.setText(url == null || url.trim().isEmpty()
-            ? "Server: (not set — enter private R2 URL or Local PC http://192.168.x.x:8765/manifest.json)"
-            : "Server: " + url);
+        urlPreview.setText(custom == null || custom.trim().isEmpty()
+            ? "Source: Cloud Server (Auto)"
+            : "Source: " + custom.trim());
     }
 
-    private void showUrlDialog(boolean startAfter) {
-        SharedPreferences prefs = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE);
-        LinearLayout box = new LinearLayout(this);
+    static void showServerSettingsDialog(Activity act) {
+        SharedPreferences prefs = act.getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE);
+        float d = act.getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, dp(8), pad, 0);
+        int pad = Math.round(16 * d);
+        box.setPadding(pad, Math.round(8 * d), pad, 0);
 
-        EditText urlEdit = new EditText(this);
-        urlEdit.setHint("http://192.168.1.10:8765/manifest.json");
+        EditText urlEdit = new EditText(act);
+        urlEdit.setHint("Blank = Auto Google Drive, or http://192.168.1.10:8765/manifest.json");
         urlEdit.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         urlEdit.setText(prefs.getString(AssetDownloadService.PREF_MANIFEST_URL, ""));
         box.addView(urlEdit);
 
-        EditText tokEdit = new EditText(this);
+        EditText tokEdit = new EditText(act);
         tokEdit.setHint("Optional Bearer Token (for private R2 Worker)");
         tokEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         tokEdit.setText(prefs.getString(AssetDownloadService.PREF_BEARER_TOKEN, ""));
         box.addView(tokEdit);
 
-        new AlertDialog.Builder(this)
-            .setTitle("Game Data Server")
+        new AlertDialog.Builder(act)
+            .setTitle("Game Data Server (Wi-Fi / Custom)")
             .setView(box)
-            .setPositiveButton(startAfter ? "Save & Download" : "Save", (d, w) -> {
+            .setPositiveButton("Save", (dlg, w) -> {
                 String u = urlEdit.getText().toString().trim();
                 String t = tokEdit.getText().toString().trim();
                 prefs.edit()
                     .putString(AssetDownloadService.PREF_MANIFEST_URL, u)
                     .putString(AssetDownloadService.PREF_BEARER_TOKEN, t)
                     .apply();
-                refreshUrlPreview();
-                if (startAfter && !u.isEmpty()) {
-                    AssetDownloadService.startDownload(this, u, t);
-                } else if (u.isEmpty()) {
-                    Toast.makeText(this, "Enter a valid server URL.", Toast.LENGTH_SHORT).show();
-                }
+                Toast.makeText(act, u.isEmpty() ? "Using default Cloud Server." : "Saved custom server URL.", Toast.LENGTH_SHORT).show();
+            })
+            .setNeutralButton("Reset to Default", (dlg, w) -> {
+                prefs.edit()
+                    .remove(AssetDownloadService.PREF_MANIFEST_URL)
+                    .remove(AssetDownloadService.PREF_BEARER_TOKEN)
+                    .apply();
+                Toast.makeText(act, "Reset to default Cloud Server.", Toast.LENGTH_SHORT).show();
             })
             .setNegativeButton("Cancel", null)
             .show();

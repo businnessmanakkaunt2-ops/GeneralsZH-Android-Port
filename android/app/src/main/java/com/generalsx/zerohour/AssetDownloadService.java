@@ -48,6 +48,8 @@ public class AssetDownloadService extends Service {
     static final String PREFS_NAME = "gzh_downloader";
     static final String PREF_MANIFEST_URL = "manifest_url";
     static final String PREF_BEARER_TOKEN = "bearer_token";
+    static final String DEFAULT_MANIFEST_URL =
+        "https://drive.usercontent.google.com/download?id=1h6g8cUNJLzaman_1bAXkemxAEXyVCswf&export=download&confirm=t";
 
     static final String ACTION_START = "com.generalsx.zerohour.DL_START";
     static final String ACTION_PAUSE = "com.generalsx.zerohour.DL_PAUSE";
@@ -74,6 +76,8 @@ public class AssetDownloadService extends Service {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build();
@@ -81,11 +85,24 @@ public class AssetDownloadService extends Service {
     private Thread worker;
     private volatile boolean pauseRequested = false;
 
+    static String effectiveManifestUrl(Context ctx) {
+        String custom = ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .getString(PREF_MANIFEST_URL, "");
+        if (custom != null && !custom.trim().isEmpty()) {
+            return custom.trim();
+        }
+        return DEFAULT_MANIFEST_URL;
+    }
+
     static void startDownload(Context ctx, String url, String token) {
-        ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
-            .putString(PREF_MANIFEST_URL, url == null ? "" : url.trim())
-            .putString(PREF_BEARER_TOKEN, token == null ? "" : token.trim())
-            .apply();
+        String trimmedUrl = url == null ? "" : url.trim();
+        String trimmedTok = token == null ? "" : token.trim();
+        if (!trimmedUrl.isEmpty() && !DEFAULT_MANIFEST_URL.equals(trimmedUrl)) {
+            ctx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putString(PREF_MANIFEST_URL, trimmedUrl)
+                .putString(PREF_BEARER_TOKEN, trimmedTok)
+                .apply();
+        }
         Intent i = new Intent(ctx, AssetDownloadService.class);
         i.setAction(ACTION_START);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -187,17 +204,22 @@ public class AssetDownloadService extends Service {
         }
     }
 
-    private static String normalizeManifestUrl(String raw) {
+    static String normalizeManifestUrl(String raw) {
         String s = raw == null ? "" : raw.trim();
-        if (s.isEmpty()) return "";
+        if (s.isEmpty()) return DEFAULT_MANIFEST_URL;
         if (!s.toLowerCase(Locale.US).startsWith("http://") && !s.toLowerCase(Locale.US).startsWith("https://")) {
             s = "http://" + s;
         }
-        if (!s.toLowerCase(Locale.US).endsWith(".json")) {
+        String lower = s.toLowerCase(Locale.US);
+        if (!s.contains("?") && !lower.contains("google.com") && !lower.endsWith(".json")) {
             if (s.endsWith("/")) s += "manifest.json";
             else s += "/manifest.json";
         }
         return s;
+    }
+
+    static boolean isHtmlContentType(String contentType) {
+        return contentType != null && contentType.toLowerCase(Locale.US).contains("text/html");
     }
 
     private Request.Builder authReq(String url, String token) {
@@ -233,12 +255,9 @@ public class AssetDownloadService extends Service {
         publish(st);
 
         try {
-            String rawUrl = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_MANIFEST_URL, "");
+            String rawUrl = effectiveManifestUrl(this);
             String token = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(PREF_BEARER_TOKEN, "");
             String manifestUrl = normalizeManifestUrl(rawUrl);
-            if (manifestUrl.isEmpty()) {
-                throw new IOException("No Server / Manifest URL configured. Tap 'Change Server URL'.");
-            }
 
             // 1. Fetch manifest.json
             String manifestJson;
@@ -246,9 +265,18 @@ public class AssetDownloadService extends Service {
                 if (!resp.isSuccessful()) {
                     throw new IOException("Manifest HTTP " + resp.code() + " from " + manifestUrl);
                 }
+                if (isHtmlContentType(resp.header("Content-Type"))) {
+                    throw new IOException("Server returned HTML page instead of manifest.json (check link sharing or quota).");
+                }
                 ResponseBody body = resp.body();
                 if (body == null) throw new IOException("Empty manifest response");
                 manifestJson = body.string();
+                if (manifestJson.startsWith("\uFEFF")) {
+                    manifestJson = manifestJson.substring(1);
+                }
+                if (manifestJson.trim().startsWith("<")) {
+                    throw new IOException("Server returned HTML page instead of manifest.json (check link sharing or quota).");
+                }
             }
 
             JSONObject manifest = new JSONObject(manifestJson);
@@ -332,7 +360,8 @@ public class AssetDownloadService extends Service {
                 }
 
                 if (expectedSize == 0 || offset < expectedSize) {
-                    String chunkUrl = baseUri.resolve(filename).toString();
+                    String directUrl = c.optString("url", "").trim();
+                    String chunkUrl = directUrl.isEmpty() ? baseUri.resolve(filename).toString() : directUrl;
                     Request.Builder rb = authReq(chunkUrl, token);
                     if (offset > 0) {
                         rb.header("Range", "bytes=" + offset + "-");
@@ -340,6 +369,9 @@ public class AssetDownloadService extends Service {
                     try (Response resp = http.newCall(rb.build()).execute()) {
                         int code = resp.code();
                         boolean append = (code == 206 && offset > 0);
+                        if (isHtmlContentType(resp.header("Content-Type"))) {
+                            throw new IOException("Chunk " + filename + " returned HTML error page instead of zip.");
+                        }
                         if (code == 416 && expectedSize > 0 && offset == expectedSize) {
                             // Already complete on disk
                         } else if (code != 206 && code != 200) {
@@ -352,11 +384,20 @@ public class AssetDownloadService extends Service {
                             long startNs = System.nanoTime();
                             long sessionRead = 0;
                             long lastEmitMs = 0;
+                            boolean checkedHeader = append;
 
                             try (InputStream in = body.byteStream();
                                  OutputStream out = new FileOutputStream(partFile, append)) {
                                 int n;
                                 while ((n = in.read(buf)) > 0) {
+                                    if (!checkedHeader) {
+                                        if (n < 2 || buf[0] != 0x50 || buf[1] != 0x4B) {
+                                            out.close();
+                                            partFile.delete();
+                                            throw new IOException("Chunk " + filename + " is not a valid zip file (unexpected header).");
+                                        }
+                                        checkedHeader = true;
+                                    }
                                     if (pauseRequested) {
                                         st.running = false;
                                         st.phase = "Paused";

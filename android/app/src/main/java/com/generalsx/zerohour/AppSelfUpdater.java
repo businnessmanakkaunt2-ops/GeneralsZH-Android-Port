@@ -31,23 +31,13 @@ import okhttp3.ResponseBody;
 final class AppSelfUpdater {
     private static boolean sAutoChecked = false;
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build();
 
     private AppSelfUpdater() {}
-
-    private static String normalizeManifestUrl(String raw) {
-        String s = raw == null ? "" : raw.trim();
-        if (s.isEmpty()) return "";
-        if (!s.toLowerCase(Locale.US).startsWith("http://") && !s.toLowerCase(Locale.US).startsWith("https://")) {
-            s = "http://" + s;
-        }
-        if (!s.toLowerCase(Locale.US).endsWith(".json")) {
-            s = s.endsWith("/") ? s + "manifest.json" : s + "/manifest.json";
-        }
-        return s;
-    }
 
     private static Request.Builder authReq(String url, String token) {
         Request.Builder rb = new Request.Builder().url(url);
@@ -73,15 +63,8 @@ final class AppSelfUpdater {
             sAutoChecked = true;
         }
         SharedPreferences prefs = act.getSharedPreferences(AssetDownloadService.PREFS_NAME, Context.MODE_PRIVATE);
-        String rawUrl = prefs.getString(AssetDownloadService.PREF_MANIFEST_URL, "");
         String token = prefs.getString(AssetDownloadService.PREF_BEARER_TOKEN, "");
-        String manifestUrl = normalizeManifestUrl(rawUrl);
-        if (manifestUrl.isEmpty()) {
-            if (!silent) {
-                Toast.makeText(act, "Set your Server URL in Game Data Downloader first.", Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
+        String manifestUrl = AssetDownloadService.normalizeManifestUrl(AssetDownloadService.effectiveManifestUrl(act));
 
         new Thread(() -> {
             try (Response resp = HTTP.newCall(authReq(manifestUrl, token).build()).execute()) {
@@ -91,7 +74,21 @@ final class AppSelfUpdater {
                     }
                     return;
                 }
-                JSONObject m = new JSONObject(resp.body().string());
+                if (AssetDownloadService.isHtmlContentType(resp.header("Content-Type"))) {
+                    if (!silent) {
+                        act.runOnUiThread(() -> Toast.makeText(act, "Server returned HTML instead of manifest.json.", Toast.LENGTH_LONG).show());
+                    }
+                    return;
+                }
+                String mBody = resp.body().string();
+                if (mBody.startsWith("\uFEFF")) mBody = mBody.substring(1);
+                if (mBody.trim().startsWith("<")) {
+                    if (!silent) {
+                        act.runOnUiThread(() -> Toast.makeText(act, "Server returned HTML instead of manifest.json.", Toast.LENGTH_LONG).show());
+                    }
+                    return;
+                }
+                JSONObject m = new JSONObject(mBody);
                 JSONObject app = m.optJSONObject("android_app");
                 if (app == null) {
                     if (!silent) {
@@ -113,7 +110,8 @@ final class AppSelfUpdater {
                     return;
                 }
 
-                String apkUrl = URI.create(manifestUrl).resolve(filename).toString();
+                String directUrl = app.optString("url", "").trim();
+                String apkUrl = directUrl.isEmpty() ? URI.create(manifestUrl).resolve(filename).toString() : directUrl;
                 act.runOnUiThread(() -> new AlertDialog.Builder(act)
                     .setTitle("Update Available: v" + remoteVer)
                     .setMessage(String.format(Locale.US,
@@ -146,11 +144,23 @@ final class AppSelfUpdater {
                 if (!resp.isSuccessful() || resp.body() == null) {
                     throw new Exception("HTTP " + resp.code());
                 }
+                if (AssetDownloadService.isHtmlContentType(resp.header("Content-Type"))) {
+                    throw new Exception("Server returned HTML page instead of APK.");
+                }
                 ResponseBody body = resp.body();
                 byte[] buf = new byte[128 * 1024];
+                boolean checkedHeader = false;
                 try (InputStream in = body.byteStream(); OutputStream out = new FileOutputStream(apkFile)) {
                     int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        if (!checkedHeader) {
+                            if (n < 2 || buf[0] != 0x50 || buf[1] != 0x4B) {
+                                throw new Exception("Downloaded update is not a valid APK.");
+                            }
+                            checkedHeader = true;
+                        }
+                        out.write(buf, 0, n);
+                    }
                 }
                 if (!expectedSha.isEmpty()) {
                     String got = AssetVerifier.sha256File(apkFile);

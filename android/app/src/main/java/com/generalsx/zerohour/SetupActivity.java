@@ -574,6 +574,9 @@ public class SetupActivity extends Activity {
         UiKit.button(folder, UiKit.BTN_PRIMARY, R.drawable.ic_gzh_download,
             "Auto-Download / Verify Game Data", () ->
                 startActivity(new Intent(this, AssetDownloadActivity.class)));
+        UiKit.button(folder, UiKit.BTN_TONAL, R.drawable.ic_gzh_globe,
+            "Game Data Server / Local Wi-Fi IP", () ->
+                AssetDownloadActivity.showServerSettingsDialog(this));
         UiKit.button(folder, UiKit.BTN_TONAL, R.drawable.ic_gzh_folder,
             getString(R.string.setup_button_select_game_folder), this::onSelectGameFolder);
         // Zero Hour only: the base game's archives are the base game itself.
