@@ -100,6 +100,12 @@ public class SupabaseMultiplayerActivity extends AppCompatActivity implements Br
         peersBox.setOrientation(LinearLayout.VERTICAL);
         root.addView(peersBox);
 
+        UiKit.button(root, UiKit.BTN_TONAL, 0, "Engine & Graphics Settings", () -> {
+            Intent i = new Intent(this, SetupActivity.class);
+            i.putExtra("stay_in_setup", true);
+            startActivity(i);
+        });
+
         UiKit.button(root, UiKit.BTN_TONAL, 0, "Leave Room & Stop Voice", () -> {
             stopService(new Intent(this, BridgeVoiceService.class));
             finish();

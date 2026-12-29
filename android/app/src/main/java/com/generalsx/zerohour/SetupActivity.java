@@ -204,6 +204,23 @@ public class SetupActivity extends Activity {
         ThemeHelper.applyBars(this);
         setTitle(R.string.setup_window_title);
 
+        if (savedInstanceState == null && !getIntent().getBooleanExtra("stay_in_setup", false)) {
+            if (AssetVerifier.isManagedInstallVerified(this)) {
+                AssetVerifier.wireManagedPaths(this);
+                startActivity(new Intent(this, SupabaseMultiplayerActivity.class));
+                finish();
+                return;
+            } else if (AssetVerifier.hasValidManualInstall(this)) {
+                startActivity(new Intent(this, SupabaseMultiplayerActivity.class));
+                finish();
+                return;
+            } else {
+                startActivity(new Intent(this, AssetDownloadActivity.class));
+                finish();
+                return;
+            }
+        }
+
         // GeneralsX @feature Android port launcher-ui-2026 08/09/2026 Which
         // bottom-navigation section to open on. Survives the recreate() the
         // language picker performs, so changing the launcher language leaves
@@ -554,6 +571,9 @@ public class SetupActivity extends Activity {
         statusText.setTextIsSelectable(true);
         buildDataSourcesRow(folder, generals);
 
+        UiKit.button(folder, UiKit.BTN_PRIMARY, R.drawable.ic_gzh_download,
+            "Auto-Download / Verify Game Data", () ->
+                startActivity(new Intent(this, AssetDownloadActivity.class)));
         UiKit.button(folder, UiKit.BTN_TONAL, R.drawable.ic_gzh_folder,
             getString(R.string.setup_button_select_game_folder), this::onSelectGameFolder);
         // Zero Hour only: the base game's archives are the base game itself.

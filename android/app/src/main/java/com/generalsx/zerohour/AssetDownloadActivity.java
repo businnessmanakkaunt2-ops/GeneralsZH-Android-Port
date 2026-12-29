@@ -1,0 +1,257 @@
+package com.generalsx.zerohour;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.StatFs;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+import java.io.File;
+import java.util.Locale;
+
+public class AssetDownloadActivity extends Activity implements AssetDownloadService.Listener {
+    private TextView statusBadge;
+    private TextView chunkText;
+    private TextView statsText;
+    private TextView storageText;
+    private TextView urlPreview;
+    private ProgressBar progressBar;
+    private TextView primaryBtn;
+
+    @Override protected void onCreate(Bundle savedInstanceState) {
+        ThemeHelper.apply(this);
+        super.onCreate(savedInstanceState);
+        ThemeHelper.applyBars(this);
+        setTitle("Generals Zero Hour Setup");
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 3001);
+        }
+
+        buildUi();
+        refreshStorage();
+        onStateChanged(AssetDownloadService.currentState);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        AssetDownloadService.listener = this;
+        refreshStorage();
+        if (AssetVerifier.isManagedInstallVerified(this)) {
+            AssetVerifier.wireManagedPaths(this);
+            startActivity(new Intent(this, SupabaseMultiplayerActivity.class));
+            finish();
+            return;
+        }
+        onStateChanged(AssetDownloadService.currentState);
+    }
+
+    @Override protected void onPause() {
+        if (AssetDownloadService.listener == this) {
+            AssetDownloadService.listener = null;
+        }
+        super.onPause();
+    }
+
+    private void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(UiKit.color(this, R.color.gzh_background));
+        scroll.addView(root);
+        setContentView(scroll);
+        InsetUtil.applySafeInsets(scroll);
+
+        TextView title = new TextView(this);
+        title.setText("C&C: Generals Zero Hour");
+        title.setTextSize(22);
+        title.setTextColor(UiKit.color(this, R.color.gzh_on_surface));
+        root.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("First-Launch Game Data Auto-Downloader\nReal 2003 engine + Russian voices (no manual zip/ZArchiver needed).");
+        sub.setTextSize(14);
+        sub.setPadding(0, dp(4), 0, dp(16));
+        sub.setTextColor(UiKit.color(this, R.color.gzh_on_surface_variant));
+        root.addView(sub);
+
+        LinearLayout card = UiKit.card(root);
+        statusBadge = new TextView(this);
+        statusBadge.setText("Status: Ready to Download");
+        statusBadge.setTextSize(16);
+        statusBadge.setTextColor(UiKit.color(this, R.color.gzh_on_surface));
+        card.addView(statusBadge);
+
+        chunkText = new TextView(this);
+        chunkText.setText("Tap Download below once your server URL is set.");
+        chunkText.setTextSize(13);
+        chunkText.setPadding(0, dp(6), 0, dp(8));
+        chunkText.setTextColor(UiKit.color(this, R.color.gzh_on_surface_variant));
+        card.addView(chunkText);
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(1000);
+        progressBar.setProgress(0);
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(16));
+        card.addView(progressBar, pblp);
+
+        statsText = new TextView(this);
+        statsText.setText("0.0 MB / 0.0 MB");
+        statsText.setTextSize(13);
+        statsText.setPadding(0, dp(8), 0, dp(4));
+        statsText.setTextColor(UiKit.color(this, R.color.gzh_on_surface));
+        card.addView(statsText);
+
+        storageText = new TextView(this);
+        storageText.setTextSize(12);
+        storageText.setPadding(0, dp(4), 0, dp(8));
+        storageText.setTextColor(UiKit.color(this, R.color.gzh_on_surface_variant));
+        card.addView(storageText);
+
+        urlPreview = new TextView(this);
+        urlPreview.setTextSize(12);
+        urlPreview.setPadding(0, dp(2), 0, dp(12));
+        urlPreview.setTextColor(UiKit.color(this, R.color.gzh_on_surface_variant));
+        card.addView(urlPreview);
+        refreshUrlPreview();
+
+        primaryBtn = (TextView) UiKit.button(card, UiKit.BTN_PRIMARY, R.drawable.ic_gzh_download,
+            "Download / Resume Game Data", () -> {
+                if (AssetDownloadService.currentState.running) {
+                    AssetDownloadService.pauseDownload(this);
+                    return;
+                }
+                SharedPreferences prefs = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE);
+                String url = prefs.getString(AssetDownloadService.PREF_MANIFEST_URL, "");
+                String tok = prefs.getString(AssetDownloadService.PREF_BEARER_TOKEN, "");
+                if (url == null || url.trim().isEmpty()) {
+                    showUrlDialog(true);
+                    return;
+                }
+                AssetDownloadService.startDownload(this, url, tok);
+            });
+
+        UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_globe,
+            "Change Server URL / Use Local PC IP", () -> showUrlDialog(false));
+
+        UiKit.button(card, UiKit.BTN_TONAL, R.drawable.ic_gzh_folder,
+            "Import Existing Folder", () -> {
+                Intent i = new Intent(this, SetupActivity.class);
+                i.putExtra("stay_in_setup", true);
+                startActivity(i);
+            });
+
+        UiKit.button(root, UiKit.BTN_TONAL, R.drawable.ic_gzh_sliders,
+            "Engine & Graphics Settings", () -> {
+                Intent i = new Intent(this, SetupActivity.class);
+                i.putExtra("stay_in_setup", true);
+                startActivity(i);
+            });
+    }
+
+    private void refreshStorage() {
+        File ext = getExternalFilesDir(null);
+        if (ext == null) return;
+        StatFs sf = new StatFs(ext.getAbsolutePath());
+        double freeGB = sf.getAvailableBytes() / (1024.0 * 1024.0 * 1024.0);
+        storageText.setText(String.format(Locale.US,
+            "Free storage: %.2f GB  (app-private folder, zero permissions needed)", freeGB));
+    }
+
+    private void refreshUrlPreview() {
+        String url = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE)
+            .getString(AssetDownloadService.PREF_MANIFEST_URL, "");
+        urlPreview.setText(url == null || url.trim().isEmpty()
+            ? "Server: (not set — enter private R2 URL or Local PC http://192.168.x.x:8765/manifest.json)"
+            : "Server: " + url);
+    }
+
+    private void showUrlDialog(boolean startAfter) {
+        SharedPreferences prefs = getSharedPreferences(AssetDownloadService.PREFS_NAME, MODE_PRIVATE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        box.setPadding(pad, dp(8), pad, 0);
+
+        EditText urlEdit = new EditText(this);
+        urlEdit.setHint("http://192.168.1.10:8765/manifest.json");
+        urlEdit.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        urlEdit.setText(prefs.getString(AssetDownloadService.PREF_MANIFEST_URL, ""));
+        box.addView(urlEdit);
+
+        EditText tokEdit = new EditText(this);
+        tokEdit.setHint("Optional Bearer Token (for private R2 Worker)");
+        tokEdit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tokEdit.setText(prefs.getString(AssetDownloadService.PREF_BEARER_TOKEN, ""));
+        box.addView(tokEdit);
+
+        new AlertDialog.Builder(this)
+            .setTitle("Game Data Server")
+            .setView(box)
+            .setPositiveButton(startAfter ? "Save & Download" : "Save", (d, w) -> {
+                String u = urlEdit.getText().toString().trim();
+                String t = tokEdit.getText().toString().trim();
+                prefs.edit()
+                    .putString(AssetDownloadService.PREF_MANIFEST_URL, u)
+                    .putString(AssetDownloadService.PREF_BEARER_TOKEN, t)
+                    .apply();
+                refreshUrlPreview();
+                if (startAfter && !u.isEmpty()) {
+                    AssetDownloadService.startDownload(this, u, t);
+                } else if (u.isEmpty()) {
+                    Toast.makeText(this, "Enter a valid server URL.", Toast.LENGTH_SHORT).show();
+                }
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    @Override public void onStateChanged(AssetDownloadService.State s) {
+        runOnUiThread(() -> {
+            if (s.completed) {
+                AssetVerifier.wireManagedPaths(this);
+                Toast.makeText(this, "Game data verified!", Toast.LENGTH_SHORT).show();
+                startActivity(new Intent(this, SupabaseMultiplayerActivity.class));
+                finish();
+                return;
+            }
+            statusBadge.setText("Status: " + s.phase);
+            if (s.error != null && !s.error.isEmpty()) {
+                chunkText.setText("Error: " + s.error);
+            } else if (s.chunkTotal > 0) {
+                chunkText.setText(s.phase + " " + s.chunkIndex + "/" + s.chunkTotal
+                    + (s.chunkName.isEmpty() ? "" : " (" + s.chunkName + ")"));
+            }
+            int permille = s.totalBytes > 0 ? (int) ((s.downloadedBytes * 1000L) / s.totalBytes) : 0;
+            progressBar.setProgress(Math.max(0, Math.min(1000, permille)));
+            double dlMB = s.downloadedBytes / 1048576.0;
+            double totMB = s.totalBytes / 1048576.0;
+            statsText.setText(String.format(Locale.US, "%.1f MB / %.1f MB  (%d%%)%s",
+                dlMB, totMB, permille / 10,
+                s.speedMBps > 0.05 ? String.format(Locale.US, "  •  %.1f MB/s", s.speedMBps) : ""));
+            primaryBtn.setText(s.running ? "Pause Download" : "Download / Resume Game Data");
+        });
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}

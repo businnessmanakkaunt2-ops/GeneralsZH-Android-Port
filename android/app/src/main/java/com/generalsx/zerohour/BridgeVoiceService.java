@@ -66,6 +66,8 @@ public class BridgeVoiceService extends Service {
     private final Map<String, PeerConnection> peers = new ConcurrentHashMap<>();
     private final Map<String, DataChannel> dataChannels = new ConcurrentHashMap<>();
     private final Map<String, String> peerVirtIps = new ConcurrentHashMap<>();
+    private final Map<String, List<IceCandidate>> pendingIce = new ConcurrentHashMap<>();
+    private final java.util.Set<String> remoteDescSet = java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Map<Integer, InetSocketAddress> localPortMap = new ConcurrentHashMap<>();
 
     private DatagramSocket muxSock;
@@ -230,6 +232,8 @@ public class BridgeVoiceService extends Service {
                 if (pc != null) try { pc.close(); } catch (Exception ignored) {}
                 dataChannels.remove(id);
                 peerVirtIps.remove(id);
+                pendingIce.remove(id);
+                remoteDescSet.remove(id);
             }
         }
     }
@@ -314,6 +318,16 @@ public class BridgeVoiceService extends Service {
         });
     }
 
+    private void flushPendingIce(String peerId, PeerConnection pc) {
+        remoteDescSet.add(peerId);
+        List<IceCandidate> queued = pendingIce.remove(peerId);
+        if (queued != null) {
+            for (IceCandidate c : queued) {
+                try { pc.addIceCandidate(c); } catch (Exception ignored) {}
+            }
+        }
+    }
+
     private void handleRtcSignal(String fromId, JSONObject p) {
         String kind = p.optString("kind");
         PeerConnection pc = createPeerConnection(fromId, false);
@@ -322,6 +336,7 @@ public class BridgeVoiceService extends Service {
             SessionDescription sd = new SessionDescription(SessionDescription.Type.OFFER, p.optString("sdp"));
             pc.setRemoteDescription(new SimpleSdpObserver() {
                 @Override public void onSetSuccess() {
+                    flushPendingIce(fromId, pc);
                     pc.createAnswer(new SimpleSdpObserver() {
                         @Override public void onCreateSuccess(SessionDescription ans) {
                             pc.setLocalDescription(new SimpleSdpObserver(), ans);
@@ -334,11 +349,20 @@ public class BridgeVoiceService extends Service {
             }, sd);
         } else if ("answer".equals(kind)) {
             SessionDescription sd = new SessionDescription(SessionDescription.Type.ANSWER, p.optString("sdp"));
-            pc.setRemoteDescription(new SimpleSdpObserver(), sd);
+            pc.setRemoteDescription(new SimpleSdpObserver() {
+                @Override public void onSetSuccess() {
+                    flushPendingIce(fromId, pc);
+                }
+            }, sd);
         } else if ("ice".equals(kind)) {
             JSONObject c = p.optJSONObject("candidate");
             if (c != null) {
-                pc.addIceCandidate(new IceCandidate(c.optString("sdpMid"), c.optInt("sdpMLineIndex"), c.optString("candidate")));
+                IceCandidate cand = new IceCandidate(c.optString("sdpMid"), c.optInt("sdpMLineIndex"), c.optString("candidate"));
+                if (remoteDescSet.contains(fromId)) {
+                    pc.addIceCandidate(cand);
+                } else {
+                    pendingIce.computeIfAbsent(fromId, k -> java.util.Collections.synchronizedList(new ArrayList<>())).add(cand);
+                }
             }
         }
     }
