@@ -387,6 +387,7 @@ public class BridgeVoiceService extends Service {
                         int destPort = ((buf[10]&0xFF)<<8)|(buf[11]&0xFF);
                         byte[] pay = new byte[len - 12];
                         System.arraycopy(buf, 12, pay, 0, pay.length);
+                        localPortMap.put(srcPort, new InetSocketAddress(dp.getAddress(), dp.getPort()));
                         forwardToPeers(srcPort, destIp, destPort, pay);
                     }
                 }
@@ -401,6 +402,10 @@ public class BridgeVoiceService extends Service {
         String destStr = intToIp(destIp);
         boolean isBroadcast = (destIp == -1) || destStr.endsWith(".255");
         int myIpInt = ipToInt(myVirtualIp);
+        if (!isBroadcast && destIp == myIpInt) {
+            deliverToEngine(myIpInt, srcPort, destPort, pay);
+            return;
+        }
 
         byte[] wire = new byte[12 + pay.length];
         wire[0]='G'; wire[1]='Z'; wire[2]='P'; wire[3]='K';
@@ -411,6 +416,7 @@ public class BridgeVoiceService extends Service {
         System.arraycopy(pay, 0, wire, 12, pay.length);
 
         String b64 = null;
+        boolean bcastRelayed = false;
         for (Map.Entry<String, String> entry : peerVirtIps.entrySet()) {
             String pid = entry.getKey();
             String pip = entry.getValue();
@@ -419,6 +425,10 @@ public class BridgeVoiceService extends Service {
             if (dc != null && dc.state() == DataChannel.State.OPEN) {
                 dc.send(new DataChannel.Buffer(ByteBuffer.wrap(wire), true));
             } else if (supabase != null) {
+                if (isBroadcast) {
+                    if (bcastRelayed) continue;
+                    bcastRelayed = true;
+                }
                 if (b64 == null) b64 = Base64.encodeToString(pay, Base64.NO_WRAP);
                 supabase.sendUdpRelay(isBroadcast ? "" : pid, myVirtualIp, srcPort, destPort, b64);
             }

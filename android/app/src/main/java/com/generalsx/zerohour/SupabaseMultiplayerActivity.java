@@ -100,6 +100,9 @@ public class SupabaseMultiplayerActivity extends AppCompatActivity implements Br
         peersBox.setOrientation(LinearLayout.VERTICAL);
         root.addView(peersBox);
 
+        UiKit.button(root, UiKit.BTN_TONAL, 0, "Check App Update (Обновление)", () ->
+            AppSelfUpdater.checkAndPrompt(this, false));
+
         UiKit.button(root, UiKit.BTN_TONAL, 0, "Engine & Graphics Settings", () -> {
             Intent i = new Intent(this, SetupActivity.class);
             i.putExtra("stay_in_setup", true);
@@ -118,6 +121,7 @@ public class SupabaseMultiplayerActivity extends AppCompatActivity implements Br
         super.onResume();
         BridgeVoiceService.uiListener = this;
         onUpdate();
+        AppSelfUpdater.checkAndPrompt(this, true);
     }
 
     @Override protected void onPause() {

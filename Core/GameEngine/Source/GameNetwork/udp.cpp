@@ -236,13 +236,20 @@ Int UDP::Bind(UnsignedInt IP,UnsignedShort Port)
   {
     UnsignedInt bIP = 0;
     UnsignedShort bPort = 18086;
-    if (readBridgeCfg(bIP, bPort) && (origIP == bIP || (origIP == 0 && origPort != 0)))
+    if (readBridgeCfg(bIP, bPort) && (origIP == bIP || origIP == 0 || origPort == 8086 || origPort == 8088))
     {
       fd = socket(AF_INET, SOCK_DGRAM, DEFAULT_PROTOCOL);
       #ifdef _WIN32
       if (fd == SOCKET_ERROR) fd = -1;
       #endif
       if (fd == -1) return UNKNOWN;
+      #ifdef _WIN32
+      {
+        BOOL bNewBehavior = FALSE;
+        DWORD dwBytesReturned = 0;
+        WSAIoctl(fd, 0x9800000C, &bNewBehavior, sizeof(bNewBehavior), nullptr, 0, &dwBytesReturned, nullptr, nullptr);
+      }
+      #endif
       struct sockaddr_in lb;
       std::memset(&lb, 0, sizeof(lb));
       lb.sin_family = AF_INET;
@@ -424,7 +431,8 @@ Int UDP::Read(unsigned char *msg,UnsignedInt len,sockaddr_in *from)
       if (r < 0)
       {
         #ifdef _WIN32
-        if (WSAGetLastError() == WSAEWOULDBLOCK) return 0;
+        int wsaErr = WSAGetLastError();
+        if (wsaErr == WSAEWOULDBLOCK || wsaErr == WSAECONNRESET) return 0;
         #else
         if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
         #endif

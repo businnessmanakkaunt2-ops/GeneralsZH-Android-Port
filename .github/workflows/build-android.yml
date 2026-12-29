@@ -100,7 +100,20 @@ jobs:
           fetch-depth: 0
           submodules: false
 
+      - name: Restore prebuilt native libs cache (fast Java-only rebuilds)
+        id: cache-native-libs
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            android/app/src/main/jniLibs
+            android/app/src/main/java-sdl
+            android/app/src/main/assets/default_driver
+            build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so
+            build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so
+          key: native-libs-android-${{ env.PRESET }}-${{ hashFiles('Core/**', 'Generals/**', 'GeneralsMD/**', 'Dependencies/**', 'Patches/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-lock.json') }}
+
       - name: Checkout DXVK fork submodule
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           git submodule update --init --depth 1 references/fbraz3-dxvk
@@ -138,7 +151,7 @@ jobs:
           path: /opt/android-sdk
           key: android-sdk-${{ env.CMDLINE_TOOLS_VERSION }}-ndk${{ env.NDK_VERSION }}-p35-bt35
       - name: Install Android SDK (cmdline-tools + NDK + platform + build-tools)
-        if: steps.cache-android-sdk.outputs.cache-hit != 'true'
+        if: steps.cache-native-libs.outputs.cache-hit != 'true' && steps.cache-android-sdk.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           curl -fL --retry 3 -o /tmp/cmdline-tools.zip \
@@ -154,6 +167,7 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "ndk;${{ env.NDK_VERSION }}" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
       - name: Export Android SDK environment
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           echo "ANDROID_HOME=/opt/android-sdk" >> "$GITHUB_ENV"
@@ -172,6 +186,7 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Install build tools (meson, ninja, pkg-config, glslang, ccache)
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           # apt's meson, not pip: ubuntu-latest (24.04) marks the system Python
           # as externally-managed (PEP 668), so a plain `pip install`, even
@@ -201,6 +216,7 @@ jobs:
           ccache --version | head -1
 
       - name: Restore ccache
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         id: cache-ccache
         uses: actions/cache/restore@v5
         with:
@@ -210,6 +226,7 @@ jobs:
             ccache-android-${{ env.PRESET }}-
 
       - name: Configure ccache
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           ccache --set-config=max_size=3G
@@ -222,6 +239,7 @@ jobs:
           echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
 
       - name: Restore vcpkg cache
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         id: cache-vcpkg
         uses: actions/cache/restore@v5
         with:
@@ -238,6 +256,7 @@ jobs:
       # Gradle's own dependency/build cache is handled by gradle/actions/setup-gradle above.
 
       - name: Restore DXVK build cache
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         id: cache-dxvk
         uses: actions/cache/restore@v5
         with:
@@ -255,6 +274,7 @@ jobs:
           key: dxvk-android-${{ runner.os }}-${{ github.repository }}-${{ env.DXVK_REF }}-${{ hashFiles('Patches/dxvk-android.patch', 'Patches/dxvk-ios.patch', 'cmake/dx8.cmake', 'cmake/meson-arm64-android-cross.ini.in') }}
 
       - name: Bootstrap vcpkg
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           # A cache restored from an older run may hold a checkout at a stale
@@ -279,6 +299,7 @@ jobs:
       # — exactly the pipeline-masking failure the porting playbook warns
       # about. The Verify step caught it; now the failing step reports itself.
       - name: Configure CMake (Android)
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
           mkdir -p logs
@@ -289,6 +310,7 @@ jobs:
             2>&1 | tee logs/configure_android.log
 
       - name: Build z_generals (libmain.so) + DXVK d3d8/d3d9
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
           mkdir -p logs
@@ -305,6 +327,7 @@ jobs:
           ccache --show-stats
 
       - name: Verify artifacts
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           READELF="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
@@ -364,6 +387,7 @@ jobs:
       # vaddr-vs-file-offset bias (the +0x1000 one, rediscovered by hand more
       # than once) is written down next to the symbols it applies to.
       - name: Collect symbol table (before stripping)
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -e
           TOOLS="$(dirname "$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -1)")"
@@ -406,6 +430,7 @@ jobs:
       # them crashes DXVK's draw path on real hardware (keepDebugSymbols in
       # android/app/build.gradle has the full story).
       - name: Strip debug symbols
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           STRIP="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-strip | head -1)"
           for lib in "build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so" \
@@ -434,28 +459,47 @@ jobs:
           echo "version_name=${{ inputs.version_name || '' }}" >> "$GITHUB_OUTPUT"
           echo "apk_name=GeneralsXZH-android-run${{ github.run_number }}.apk" >> "$GITHUB_OUTPUT"
 
+      - name: Decode permanent Android release keystore
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 -d > /tmp/generalszh-release.jks
+            echo "path=/tmp/generalszh-release.jks" >> "$GITHUB_OUTPUT"
+            echo "Using permanent release keystore."
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "No ANDROID_KEYSTORE_B64 secret; falling back to committed debug.keystore."
+          fi
+
       - name: Package APK
         env:
-          # scripts/build/android/package-android-zh.sh uses these to stage
-          # jniLibs/, the SDL3 Java glue, and fonts, then invokes Gradle. Same
-          # fixed debug.keystore every run (committed in android/app/) is what
-          # makes consecutive CI builds installable as updates over each other
-          # rather than requiring an uninstall, PROVIDED versionCode was bumped
-          # by hand (in build.gradle or via a manual-dispatch override) since
-          # the last build the user actually installed.
           GX_ANDROID_STAGING: ${{ github.workspace }}/android-staging
           GX_ANDROID_VERSION_CODE: ${{ steps.artifact.outputs.version_code }}
           GX_ANDROID_VERSION_NAME: ${{ steps.artifact.outputs.version_name }}
+          GX_USE_CACHED_JNILIBS: ${{ steps.cache-native-libs.outputs.cache-hit == 'true' && '1' || '0' }}
+          GX_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          GX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          GX_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GX_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./scripts/build/android/package-android-zh.sh
 
       - name: Locate APK
         id: locate
         run: |
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then echo "::error::APK not found at $APK"; exit 1; fi
+          if [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
+            APK="android/app/build/outputs/apk/release/app-release.apk"
+          elif [ -f "android/app/build/outputs/apk/debug/app-debug.apk" ]; then
+            APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          else
+            echo "::error::No built APK found"
+            exit 1
+          fi
           cp "$APK" "${{ steps.artifact.outputs.apk_name }}"
           echo "path=${{ steps.artifact.outputs.apk_name }}" >> "$GITHUB_OUTPUT"
+          echo "Packaged APK: $APK"
 
       # GeneralsX @bugfix Android CI 07/07/2026 A real device caught what CI
       # missed: run #10's APK was missing libgamespy.so (a genuine DT_NEEDED
@@ -465,6 +509,7 @@ jobs:
       # every non-system DT_NEEDED of libmain.so must be a real file inside
       # the APK's lib/arm64-v8a/, or the build is not actually shippable.
       - name: Verify APK contains every library libmain.so needs
+        if: steps.cache-native-libs.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           READELF="$(ls "${ANDROID_NDK_HOME}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf | head -1)"
@@ -621,15 +666,27 @@ jobs:
       # Save caches even when the job failed (see the restore steps above for
       # why plain actions/cache can't do this). Guard each save so a run that
       # restored an exact-key hit doesn't fail trying to re-save it.
+      - name: Save native libs cache (for fast Java-only rebuilds)
+        if: success() && steps.cache-native-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            android/app/src/main/jniLibs
+            android/app/src/main/java-sdl
+            android/app/src/main/assets/default_driver
+            build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so
+            build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so
+          key: native-libs-android-${{ env.PRESET }}-${{ hashFiles('Core/**', 'Generals/**', 'GeneralsMD/**', 'Dependencies/**', 'Patches/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-lock.json') }}
+
       - name: Save Android SDK cache
-        if: always() && steps.cache-android-sdk.outputs.cache-hit != 'true'
+        if: always() && steps.cache-native-libs.outputs.cache-hit != 'true' && steps.cache-android-sdk.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: /opt/android-sdk
           key: android-sdk-${{ env.CMDLINE_TOOLS_VERSION }}-ndk${{ env.NDK_VERSION }}-p35-bt35
 
       - name: Save vcpkg cache
-        if: always() && steps.cache-vcpkg.outputs.cache-hit != 'true'
+        if: always() && steps.cache-native-libs.outputs.cache-hit != 'true' && steps.cache-vcpkg.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: |
@@ -638,7 +695,7 @@ jobs:
           key: vcpkg-android-${{ runner.os }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-lock.json', 'cmake/triplets/arm64-android.cmake') }}
 
       - name: Save DXVK build cache
-        if: always() && steps.cache-dxvk.outputs.cache-hit != 'true'
+        if: always() && steps.cache-native-libs.outputs.cache-hit != 'true' && steps.cache-dxvk.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: build/${{ env.PRESET }}/_deps/dxvk-build-android
@@ -659,7 +716,7 @@ jobs:
       # actions/cache never overwrites an existing exact key, and github.run_id
       # is unique per run, so this never no-ops into a skipped save.
       - name: Save ccache
-        if: always()
+        if: always() && steps.cache-native-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ~/.cache/ccache

@@ -159,6 +159,9 @@ public class AssetDownloadActivity extends Activity implements AssetDownloadServ
                 startActivity(i);
             });
 
+        UiKit.button(root, UiKit.BTN_TONAL, R.drawable.ic_gzh_refresh,
+            "Check App Update (Обновление)", () -> AppSelfUpdater.checkAndPrompt(this, false));
+
         UiKit.button(root, UiKit.BTN_TONAL, R.drawable.ic_gzh_sliders,
             "Engine & Graphics Settings", () -> {
                 Intent i = new Intent(this, SetupActivity.class);

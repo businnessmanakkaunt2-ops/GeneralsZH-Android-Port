@@ -38,6 +38,9 @@ DEFAULT_DRIVER_ASSETS="${ANDROID_DIR}/app/src/main/assets/default_driver"
 STAGING="${GX_ANDROID_STAGING:-${HOME}/GeneralsX/android-staging}"
 
 # --- 1. native libraries -----------------------------------------------------
+if [[ "${GX_USE_CACHED_JNILIBS:-0}" == "1" && -f "${JNILIBS}/libmain.so" && -d "${JAVA_SDL}" ]]; then
+    echo "==> Using cached jniLibs/ and java-sdl/ (skipping native C++ stage)"
+else
 GAME_LIB="$(find "${BUILD_DIR}" -name libmain.so -not -path "*/_deps/*" 2>/dev/null | head -1)"
 if [[ -z "${GAME_LIB}" ]]; then
     echo "ERROR: libmain.so not found — run ./scripts/build/android/build-android-zh.sh first."
@@ -305,6 +308,7 @@ fi
 rm -rf "${DEFAULT_DRIVER_ASSETS}"
 mkdir -p "${DEFAULT_DRIVER_ASSETS}"
 cp -R "${STAGING}/default_driver/." "${DEFAULT_DRIVER_ASSETS}/"
+fi  # end GX_USE_CACHED_JNILIBS guard
 
 # GeneralsX @note Android port 11/07/2026 the GeneralsOnline lobby screens
 # (WOLWelcomeMenu.wnd, WOLCustomLobby.wnd, WOLQuickMatchMenu.wnd,
@@ -367,10 +371,16 @@ if [[ -n "${GX_ANDROID_VERSION_NAME:-}" ]]; then
     GRADLE_VERSION_ARG="${GRADLE_VERSION_ARG} -PandroidVersionName=${GX_ANDROID_VERSION_NAME}"
 fi
 
-echo "==> ${GRADLE_CMD} assembleDebug ${GRADLE_VERSION_ARG}"
-"${GRADLE_CMD}" assembleDebug ${GRADLE_VERSION_ARG}
+if [[ -n "${GX_KEYSTORE_PATH:-}" && -f "${GX_KEYSTORE_PATH}" ]]; then
+    GRADLE_TASK="assembleRelease"
+    APK="${ANDROID_DIR}/app/build/outputs/apk/release/app-release.apk"
+else
+    GRADLE_TASK="assembleDebug"
+    APK="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+fi
+echo "==> ${GRADLE_CMD} ${GRADLE_TASK} ${GRADLE_VERSION_ARG}"
+"${GRADLE_CMD}" "${GRADLE_TASK}" ${GRADLE_VERSION_ARG}
 
-APK="${ANDROID_DIR}/app/build/outputs/apk/debug/app-debug.apk"
 if [[ ! -f "${APK}" ]]; then
     echo "ERROR: expected APK not found at ${APK}"
     exit 1
