@@ -749,7 +749,18 @@ int main(int argc, char* argv[])
 				if (len > 0 && (size_t)len < sizeof(userDataDir)) {
 					mkdir(generalsRoot, 0755);
 					mkdir(userDataDir, 0755);
-					setenv("GENERALSX_USERDATA_DIR", userDataDir, 1);
+					if (access(userDataDir, W_OK) == 0) {
+						setenv("GENERALSX_USERDATA_DIR", userDataDir, 1);
+					} else if (externalPath != nullptr) {
+						char fbRoot[1024];
+						char fbUserDataDir[1200];
+						snprintf(fbRoot, sizeof(fbRoot), "%s/UserData", externalPath);
+						snprintf(fbUserDataDir, sizeof(fbUserDataDir), "%s/" GX_USERDATA_LEAF, fbRoot);
+						mkdir(fbRoot, 0755);
+						mkdir(fbUserDataDir, 0755);
+						setenv("GENERALSX_USERDATA_DIR", fbUserDataDir, 1);
+						fprintf(stderr, "INFO: Android user-data fallback (no MANAGE_EXTERNAL_STORAGE): %s\n", fbUserDataDir);
+					}
 				}
 			}
 		}

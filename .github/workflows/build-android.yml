@@ -108,6 +108,7 @@ jobs:
             android/app/src/main/jniLibs
             android/app/src/main/java-sdl
             android/app/src/main/assets/default_driver
+            android/app/src/main/assets/gamedata
             build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so
             build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so
           key: native-libs-android-${{ env.PRESET }}-${{ hashFiles('Core/**', 'Generals/**', 'GeneralsMD/**', 'Dependencies/**', 'Patches/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-lock.json') }}
@@ -674,6 +675,7 @@ jobs:
             android/app/src/main/jniLibs
             android/app/src/main/java-sdl
             android/app/src/main/assets/default_driver
+            android/app/src/main/assets/gamedata
             build/${{ env.PRESET }}/GeneralsMD/Code/Main/libmain.so
             build/${{ env.PRESET }}/Generals/Code/Main/libgenerals.so
           key: native-libs-android-${{ env.PRESET }}-${{ hashFiles('Core/**', 'Generals/**', 'GeneralsMD/**', 'Dependencies/**', 'Patches/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-lock.json') }}

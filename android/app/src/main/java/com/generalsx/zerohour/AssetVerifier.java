@@ -155,10 +155,101 @@ final class AssetVerifier {
         } catch (IOException e) {
             Log.w(TAG, "Failed writing generals_base_path.txt", e);
         }
+        File langMarker = new File(ctx.getFilesDir(), "game_language.cfg");
+        if (!langMarker.isFile() || !LocaleHelper.hasGameTextToken(ctx)) {
+            try {
+                writeAllText(langMarker, "english\n");
+            } catch (IOException e) {
+                Log.w(TAG, "Failed writing game_language.cfg", e);
+            }
+        }
         File extRoot = ctx.getExternalFilesDir(null);
         if (extRoot != null) {
             SetupActivity.copyBundledRuntimeIfMissing(extRoot, zhDir.getAbsolutePath());
         }
+        ensureOptionsIni(ctx, BridgeVoiceService.isRunning() ? BridgeVoiceService.lastVirtualIp : null);
+    }
+
+    static void ensureOptionsIni(Context ctx, String virtualIp) {
+        try {
+            File userDir = SetupActivity.userDataDir(ctx);
+            if (!userDir.isDirectory()) {
+                userDir.mkdirs();
+            }
+            File opt = new File(userDir, "Options.ini");
+            String ip = (virtualIp != null && !virtualIp.trim().isEmpty()) ? virtualIp.trim() : "";
+            if (!opt.isFile()) {
+                String content = null;
+                File defZh = new File(managedZeroHourDir(ctx), "DefaultOptions.ini");
+                File ext = ctx.getExternalFilesDir(null);
+                File defExt = ext != null ? new File(ext, "DefaultOptions.ini") : null;
+                if (defZh.isFile()) {
+                    content = readAllText(defZh);
+                } else if (defExt != null && defExt.isFile()) {
+                    content = readAllText(defExt);
+                } else {
+                    content = "AntiAliasing = 1\n"
+                        + "BuildingOcclusion = yes\n"
+                        + "DynamicLOD = no\n"
+                        + "ExtraAnimations = yes\n"
+                        + "HeatEffects = yes\n"
+                        + "IdealStaticGameLOD = High\n"
+                        + "StaticGameLOD = High\n"
+                        + "TextureReduction = 0\n"
+                        + "UseCloudMap = yes\n"
+                        + "UseLightMap = yes\n"
+                        + "UseShadowDecals = yes\n"
+                        + "UseShadowVolumes = yes\n";
+                }
+                writeAllText(opt, patchOptionsText(content, ip));
+                return;
+            }
+            String existing = readAllText(opt);
+            String patched = patchOptionsText(existing, ip);
+            if (!patched.equals(existing)) {
+                writeAllText(opt, patched);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed ensuring Options.ini", e);
+        }
+    }
+
+    private static String patchOptionsText(String raw, String virtualIp) {
+        String[] lines = raw.replace("\r\n", "\n").split("\n", -1);
+        StringBuilder sb = new StringBuilder(raw.length() + 128);
+        boolean hasSendDelay = false;
+        boolean hasIp = false;
+        boolean hasGsIp = false;
+        boolean hasFontAdj = false;
+        for (int i = 0; i < lines.length; i++) {
+            String ln = lines[i];
+            String trimmed = ln.trim();
+            String low = trimmed.toLowerCase(Locale.US);
+            if (low.startsWith("senddelay") && trimmed.contains("=")) {
+                sb.append("SendDelay = yes");
+                hasSendDelay = true;
+            } else if (!virtualIp.isEmpty() && low.startsWith("ipaddress") && trimmed.contains("=")) {
+                sb.append("IPAddress = ").append(virtualIp);
+                hasIp = true;
+            } else if (!virtualIp.isEmpty() && low.startsWith("gamespyipaddress") && trimmed.contains("=")) {
+                sb.append("GameSpyIPAddress = ").append(virtualIp);
+                hasGsIp = true;
+            } else if (low.startsWith("resolutionfontadjustment") && trimmed.contains("=")) {
+                sb.append(ln);
+                hasFontAdj = true;
+            } else {
+                sb.append(ln);
+            }
+            if (i < lines.length - 1) sb.append('\n');
+        }
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+        if (!hasSendDelay) sb.append("SendDelay = yes\n");
+        if (!hasFontAdj) sb.append("ResolutionFontAdjustment = 100\n");
+        if (!virtualIp.isEmpty()) {
+            if (!hasIp) sb.append("IPAddress = ").append(virtualIp).append('\n');
+            if (!hasGsIp) sb.append("GameSpyIPAddress = ").append(virtualIp).append('\n');
+        }
+        return sb.toString();
     }
 
     static String sha256File(File file) throws Exception {

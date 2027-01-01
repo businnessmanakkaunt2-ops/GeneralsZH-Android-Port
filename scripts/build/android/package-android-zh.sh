@@ -234,6 +234,7 @@ if [[ -d "${PATCH_DIR}" ]]; then
         patch -p1 -d "${JAVA_SDL}" < "${patch_file}"
     done
 fi
+fi  # end GX_USE_CACHED_JNILIBS guard (fonts/dxvk.conf/DefaultOptions.ini always staged below)
 
 # --- 3. runtime assets -------------------------------------------------------
 mkdir -p "${ASSETS}"
@@ -301,27 +302,32 @@ fi
 # their own driver; a no-op everywhere else, including all non-Adreno GPUs.
 # Lives in its own top-level assets/ folder (not gamedata/): it's extracted
 # to app-private internal storage, not the user's external game-data folder.
-if [[ ! -f "${STAGING}/default_driver/meta.json" ]]; then
-    echo "==> Default Vulkan driver not staged yet; fetching Turnip"
-    GX_DEFAULT_DRIVER="${STAGING}/default_driver" "${PROJECT_ROOT}/scripts/build/android/fetch-turnip.sh"
+if [[ "${GX_USE_CACHED_JNILIBS:-0}" == "1" && -f "${DEFAULT_DRIVER_ASSETS}/meta.json" ]]; then
+    echo "==> Using cached default_driver/"
+else
+    if [[ ! -f "${STAGING}/default_driver/meta.json" ]]; then
+        echo "==> Default Vulkan driver not staged yet; fetching Turnip"
+        GX_DEFAULT_DRIVER="${STAGING}/default_driver" "${PROJECT_ROOT}/scripts/build/android/fetch-turnip.sh"
+    fi
+    rm -rf "${DEFAULT_DRIVER_ASSETS}"
+    mkdir -p "${DEFAULT_DRIVER_ASSETS}"
+    cp -R "${STAGING}/default_driver/." "${DEFAULT_DRIVER_ASSETS}/"
 fi
-rm -rf "${DEFAULT_DRIVER_ASSETS}"
-mkdir -p "${DEFAULT_DRIVER_ASSETS}"
-cp -R "${STAGING}/default_driver/." "${DEFAULT_DRIVER_ASSETS}/"
-fi  # end GX_USE_CACHED_JNILIBS guard
-
-# GeneralsX @note Android port 11/07/2026 the GeneralsOnline lobby screens
-# (WOLWelcomeMenu.wnd, WOLCustomLobby.wnd, WOLQuickMatchMenu.wnd,
-# PopupPlayerInfo.wnd, WOLBuddyOverlay.wnd, OptionsMenu.wnd) are NOT custom
-# assets we ship -- the real GeneralsOnline client reuses these unmodified,
-# original Zero Hour .wnd files exactly as they already ship inside the base
-# game's own .big archives (the user's copied game data). Only the C++
-# callback/backend logic needed porting (see GUICallbacks/Menus/WOL*.cpp);
-# there is nothing to stage here.
 
 echo "==> Staged APK assets:"
 find "${ASSETS}" -type f | sed "s|${ASSETS}/|    |"
 find "${DEFAULT_DRIVER_ASSETS}" -type f | sed "s|${DEFAULT_DRIVER_ASSETS}/|    default_driver/|"
+
+for req_font in arial.ttf arialbold.ttf couriernew.ttf timesnewroman.ttf; do
+    if [[ ! -f "${ASSETS}/fonts/${req_font}" ]]; then
+        echo "ERROR: required font missing from APK assets: ${ASSETS}/fonts/${req_font}"
+        exit 1
+    fi
+done
+if [[ ! -f "${ASSETS}/dxvk.conf" || ! -f "${ASSETS}/DefaultOptions.ini" ]]; then
+    echo "ERROR: dxvk.conf or DefaultOptions.ini missing from APK assets"
+    exit 1
+fi
 
 # --- 3b. engine build number ---------------------------------------------------
 # GeneralsX @feature Android port 27/09/2026 The launcher's update check (UpdateManager.java)

@@ -117,11 +117,21 @@ public class SetupActivity extends Activity {
     // The selected game's user-data folder, laid out as on Windows (Documents): the leaf names
     // SDL3Main.cpp gives the engine through GENERALSX_USERDATA_DIR.
     static File userDataDir(android.content.Context ctx) {
-        if (isGeneralsSelected(ctx)) {
-            return new File(Environment.getExternalStorageDirectory(),
-                "Generals/Command and Conquer Generals Data");
+        String leaf = isGeneralsSelected(ctx)
+            ? "Command and Conquer Generals Data"
+            : "Command and Conquer Generals Zero Hour Data";
+        File shared = isGeneralsSelected(ctx)
+            ? new File(Environment.getExternalStorageDirectory(), "Generals/" + leaf)
+            : DataPackInstaller.userDataDir();
+        if ((shared.isDirectory() || shared.mkdirs()) && shared.canWrite()) {
+            return shared;
         }
-        return DataPackInstaller.userDataDir();
+        File ext = ctx.getExternalFilesDir(null);
+        File fallback = new File(new File(ext != null ? ext : ctx.getFilesDir(), "UserData"), leaf);
+        if (!fallback.isDirectory()) {
+            fallback.mkdirs();
+        }
+        return fallback;
     }
 
     // The engine library base names (System.loadLibrary) of the selected game: 30 Hz first, 60 Hz second.
@@ -4447,10 +4457,10 @@ public class SetupActivity extends Activity {
     }
 
     private static void copyDirIfMissing(File bundledDir, File destDir) {
-        if (destDir.exists() || !bundledDir.isDirectory()) {
+        if (!bundledDir.isDirectory()) {
             return;
         }
-        if (!destDir.mkdirs()) {
+        if (!destDir.isDirectory() && !destDir.mkdirs()) {
             return;
         }
         File[] children = bundledDir.listFiles();
@@ -4458,7 +4468,11 @@ public class SetupActivity extends Activity {
             return;
         }
         for (File child : children) {
-            copyFileIfMissing(child, new File(destDir, child.getName()));
+            if (child.isDirectory()) {
+                copyDirIfMissing(child, new File(destDir, child.getName()));
+            } else {
+                copyFileIfMissing(child, new File(destDir, child.getName()));
+            }
         }
     }
 

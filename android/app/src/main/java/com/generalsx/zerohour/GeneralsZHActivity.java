@@ -384,6 +384,15 @@ public class GeneralsZHActivity extends SDLActivity {
 
         extractBundledRuntime();
 
+        File langMarker = new File(getFilesDir(), "game_language.cfg");
+        if (!langMarker.isFile()) {
+            try {
+                AssetVerifier.writeAllText(langMarker, "english\n");
+            } catch (IOException e) {
+                Log.w(TAG, "could not write default game_language.cfg", e);
+            }
+        }
+
         String gamePath = getSavedGamePath();
         final String game = SetupActivity.getSelectedGame(this);
         boolean haveCustomPath = gamePath != null && SetupActivity.isValidGameFolder(new File(gamePath), game);
@@ -426,6 +435,7 @@ public class GeneralsZHActivity extends SDLActivity {
                 SetupActivity.copyBundledRuntimeIfMissing(bundledRoot, gamePath);
             }
         }
+        AssetVerifier.ensureOptionsIni(this, BridgeVoiceService.isRunning() ? BridgeVoiceService.lastVirtualIp : null);
 
         super.onCreate(savedInstanceState);
         addVoiceMicOverlay();

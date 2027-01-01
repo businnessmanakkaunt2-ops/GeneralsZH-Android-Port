@@ -208,6 +208,25 @@ public class BridgeVoiceService extends Service {
         } catch (Exception e) { Log.e(TAG, "writeBridgeConfig", e); }
     }
 
+    public synchronized void resetPeers() {
+        for (PeerConnection pc : peers.values()) {
+            try { pc.close(); } catch (Exception ignored) {}
+        }
+        peers.clear();
+        dataChannels.clear();
+        peerVirtIps.clear();
+        pendingIce.clear();
+        remoteDescSet.clear();
+        lastPeers = new ArrayList<>();
+        notifyUi();
+    }
+
+    public boolean isPeerP2P(String peerId) {
+        if (peerId == null) return false;
+        DataChannel dc = dataChannels.get(peerId);
+        return dc != null && dc.state() == DataChannel.State.OPEN;
+    }
+
     public void deleteBridgeConfig() {
         try {
             File f = new File(getFilesDir(), "generals_bridge.cfg");
